@@ -193,14 +193,21 @@ function collect() {
   }
   collectChoices();
   if (captured.size === 0) return;
+  const fields = [...captured.values()];
+  // Tell the background only when an answer, the address or the title changed.
+  const signature = JSON.stringify([location.href, document.title, fields]);
+  if (signature === lastSentFields) return;
+  lastSentFields = signature;
   chrome.runtime.sendMessage({
     type: 'fields',
     domain,
     url: location.href,
     title: document.title,
-    fields: [...captured.values()],
+    fields,
   });
 }
+
+let lastSentFields = '';
 
 function controlText(element) {
   return `${element.innerText || ''} ${element.value || ''} ${element.getAttribute('aria-label') || ''}`.trim();
@@ -441,16 +448,21 @@ if (!isEmbedLocation() && !isMailbox(location.href)) {
     hook.onload = () => hook.remove();
   }
 
+  // Until a final submit arms this frame, only answers are collected. The full
+  // page scan for a confirmation runs while armed; arm() takes the baseline.
   function watchConfirmation() {
+    pageChanged = false;
     collect();
     if (!baselineReady) return;
     holdArmForCaptcha();
-    if (Date.now() < armedUntil) {
-      reportConfirmation();
-      return;
-    }
-    if (!baselineFrozen) preArmConfirmation = visibleConfirmation();
+    if (Date.now() < armedUntil) reportConfirmation();
   }
+
+  function isArmed() {
+    return Date.now() < armedUntil;
+  }
+
+  let pageChanged = true;
 
   chrome.runtime.sendMessage({ type: 'armed-status' }, (response) => {
     if (!chrome.runtime.lastError && response?.armed && response.until > Date.now()) {
@@ -464,7 +476,8 @@ if (!isEmbedLocation() && !isMailbox(location.href)) {
 
   let confirmationQueued = false;
   const confirmationObserver = new MutationObserver(() => {
-    if (reportedConfirmation || confirmationQueued) return;
+    pageChanged = true;
+    if (reportedConfirmation || confirmationQueued || !isArmed()) return;
     confirmationQueued = true;
     setTimeout(() => {
       confirmationQueued = false;
@@ -483,6 +496,8 @@ if (!isEmbedLocation() && !isMailbox(location.href)) {
       confirmationObserver.disconnect();
       return;
     }
+    // A quiet, unarmed page has nothing new to read.
+    if (!isArmed() && !pageChanged) return;
     watchConfirmation();
   }, 1000);
 }

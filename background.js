@@ -311,6 +311,9 @@ async function send(tabId, session, submitted) {
   if (!session || session.closed) return { ok: false, reason: 'closed' };
   const fields = Object.values(session.fields);
   if (!submitted && fields.length === 0) return { ok: false, reason: 'empty' };
+  // The server already has these answers; skip a repeat draft save.
+  const draftSignature = submitted ? '' : JSON.stringify([session.url, usableTitle(session.title), fields]);
+  if (!submitted && draftSignature === session.syncedDraft) return { ok: true };
   const stored = await chrome.storage.local.get(['apiOrigin', 'token']);
   const origin = String(stored.apiOrigin || '').replace(/\/+$/, '');
   if (!origin || !stored.token) {
@@ -339,10 +342,17 @@ async function send(tabId, session, submitted) {
         submitted,
       }),
     });
-    if (response.status === 204) return { ok: true };
+    if (response.status === 204) {
+      if (!submitted) session.syncedDraft = draftSignature;
+      return { ok: true };
+    }
     if (!response.ok) {
       await chrome.storage.local.set({ connected: response.status !== 401, lastError: 'The server did not save that application.' });
       return { ok: false, reason: 'server' };
+    }
+    if (!submitted) {
+      session.syncedDraft = draftSignature;
+      persistSession(session);
     }
     if (submitted) {
       session.closed = true;
